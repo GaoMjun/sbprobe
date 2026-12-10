@@ -79,9 +79,47 @@ su -c 'settings put global sb_hide_status 1'   # 1=隐藏状态栏, 0=恢复
 7. Termux 与 Zafiro 的 `/data/data` 是不同 mount namespace；直接 su shell 里看不到
    `/data/data/com.termux`，必须 `nsenter -t 1 -m`。
 
+## 分屏怎么判断（关键发现）
+ColorOS 的分屏**不是** AOSP 的 split-screen root task：
+两个应用各自是独立的 `root task`，`windowingMode` 仍然是 `fullscreen`，
+只是 bounds 各占半屏。所以：
+
+- `TaskInfo.windowingMode == 3/4` 永远不成立 —— 靠它判断分屏是错的
+- `dumpsys window` / `dumpsys activity` 里**没有** `split` / `divider` 字样
+- `StatusBarWindowView.setDividerShow` 等 OPPO 定制回调在分屏时**也不会被调用**
+- 可靠的判据只有一个：**同时存在多个 `visible=true visibleRequested=true` 的 standard task**
+  （全屏时是 1 个，分屏时是 2 个以上，ColorOS 自己的 pscanvas 也算）
+
+因此本项目用 `sbguard.sh`（root 常驻脚本）每 2 秒做一次判断，
+把结果写进 `Settings.Global.sb_hide_status`，模块侧 2 秒轮询该值并生效。
+
+## 隐藏链路的实际效果
+1. `WindowManager.updateViewLayout(barView, lp{height=0})` → 状态栏窗口变成 `(fillx0)`
+   （`dumpsys window windows` 里可见 `Window{... u0 StatusBar}: mAttrs={(0,0)(fillx0) ... ty=STATUS_BAR}`）
+2. 但仅改窗口高度**不会**让应用的 top inset 归零，图标也仍在绘制。
+3. 还需要 hook `StatusBarContentInsetsProviderImpl`：
+   `getStatusBarContentAreaForRotation` / `getStatusBarContentInsetsForRotation` /
+   `getStatusBarPaddingTop` 返回 0，并 `StatusBarWindowControllerImpl#getStatusBarHeight` 返回 0，
+   同时把 `StatusBarWindowView` 设成 `INVISIBLE`。
+   实测：状态栏图标消失、应用内容顶到屏幕最上沿。
+
+## 使用
+```sh
+# 手动（立即生效/恢复）
+su -c 'settings put global sb_hide_status 1'   # 隐藏
+su -c 'settings put global sb_hide_status 0'   # 恢复
+
+# 自动：root 常驻脚本，分屏时自动隐藏、退出分屏自动恢复
+su -c 'setsid /data/local/tmp/sbguard.sh >/dev/null 2>&1 &'
+su -c 'logcat -s SBGUARD'     # 观察判断结果
+```
+
 ## 状态
-- [x] 找到状态栏窗口、改高度、insets 归零链路
-- [x] 手动开关验证链路可用
-- [ ] 分屏自动检测（DividerView hook 待验证）
-- [ ] 退出分屏自动恢复的稳定性
+- [x] 状态栏窗口高度归零（`fillx0`）
+- [x] insets 归零 + 状态栏图标消失 + 应用内容上移
+- [x] 分屏判据确定（多个可见 standard task）
+- [x] 手动开关 / 守护脚本自动切换
+- [ ] 把判定逻辑内联回模块（避免依赖 dumpsys 轮询）
+- [ ] 守护脚本持久化（KernelSU service.d）
 - [ ] 与 Shade 窗口（NotificationShade）顶部的视觉衔接
+- [ ] 分屏控制条（"..."）在状态栏隐藏后的位置检查

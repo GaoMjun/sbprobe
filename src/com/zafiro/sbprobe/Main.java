@@ -82,6 +82,36 @@ public class Main implements IXposedHookLoadPackage {
             });
         } catch (Throwable t) { xlog("noApp " + t); }
 
+        // --- insets kill switch ---
+        try {
+            Class<?> ip = XposedHelpers.findClass("com.android.systemui.statusbar.layout.StatusBarContentInsetsProviderImpl", cl);
+            for (final Method m : ip.getDeclaredMethods()) {
+                String n = m.getName();
+                if (!(n.contains("StatusBar") || n.contains("InsetsFor") || n.contains("ContentArea"))) continue;
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    protected void beforeHookedMethod(MethodHookParam p) {
+                        if (!(sSplit || sManual)) return;
+                        try {
+                            Class<?> rt = m.getReturnType();
+                            if (rt == int.class) p.setResult(0);
+                            else if ("android.graphics.Insets".equals(rt.getName())) p.setResult(android.graphics.Insets.NONE);
+                            else if ("android.graphics.Rect".equals(rt.getName())) p.setResult(new android.graphics.Rect());
+                        } catch (Throwable t) {}
+                    }
+                });
+                xlog("insetsHook " + n + ":" + m.getReturnType().getSimpleName());
+            }
+        } catch (Throwable t) { xlog("noInsetsProvider " + t); }
+
+        try {
+            Class<?> c2 = XposedHelpers.findClass("com.android.systemui.statusbar.window.StatusBarWindowControllerImpl", cl);
+            XposedBridge.hookAllMethods(c2, "getStatusBarHeight", new XC_MethodHook() {
+                protected void beforeHookedMethod(MethodHookParam p) {
+                    if (sSplit || sManual) p.setResult(0);
+                }
+            });
+        } catch (Throwable t) { xlog("noGetH " + t); }
+
         final Runnable poll = new Runnable() {
             public void run() {
                 try {
@@ -170,7 +200,8 @@ public class Main implements IXposedHookLoadPackage {
             }
             if (wm == null) { xlog("noWM " + why); return; }
             wm.updateViewLayout(v, nlp);
-            xlog("APPLY(" + why + ") hide=" + hide + " h=" + want + " wm=" + wm.getClass().getSimpleName());
+            v.setVisibility(hide ? View.INVISIBLE : View.VISIBLE);
+            xlog("APPLY(" + why + ") hide=" + hide + " h=" + want + " vis=" + v.getVisibility());
         } catch (Throwable t) { xlog("applyFail " + why + " " + t); }
     }
 
