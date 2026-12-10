@@ -114,6 +114,19 @@ su -c 'setsid /data/local/tmp/sbguard.sh >/dev/null 2>&1 &'
 su -c 'logcat -s SBGUARD'     # 观察判断结果
 ```
 
+## 实测结果（PJZ110 / ColorOS 16, Android 16）
+```
+# 进入上下分屏（AdGuard 上 + 相册 下）
+SBGUARD: visible_std_tasks=3 -> sb_hide_status=1
+SBPROBE: MANUAL=true
+SBPROBE: APPLY(manual) hide=true h=0 vis=4        # vis=4 = INVISIBLE
+-> 截图：两块内容都顶到屏幕边缘，顶栏时间/电量完全消失
+
+# 回到桌面，退出分屏
+SBGUARD: visible_std_tasks=0 -> sb_hide_status=0
+-> 状态栏恢复 120px，图标回来
+```
+
 ## 状态
 - [x] 状态栏窗口高度归零（`fillx0`）
 - [x] insets 归零 + 状态栏图标消失 + 应用内容上移
