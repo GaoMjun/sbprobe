@@ -1,0 +1,178 @@
+
+package com.zafiro.sbprobe;
+
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.view.View;
+import android.view.ViewParent;
+import android.view.WindowManager;
+import de.robv.android.xposed.*;
+import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam;
+import java.lang.reflect.Method;
+
+public class Main implements IXposedHookLoadPackage {
+    static final String T = "SBPROBE ";
+    static final String BAR = "com.android.systemui.statusbar.window.StatusBarWindowView";
+    static volatile View sBar;
+    static volatile Object sCtrl;
+    static volatile Context sCtx;
+    static volatile int sOrigH = -1;
+    static volatile boolean sSplit, sManual;
+    static volatile Handler sH;
+    static volatile int ticks = 0, ctxFail = 0;
+
+    static Handler h() {
+        Handler x = sH;
+        if (x == null) { x = new Handler(Looper.getMainLooper()); sH = x; }
+        return x;
+    }
+
+    public void handleLoadPackage(LoadPackageParam lp) throws Throwable {
+        if (!"com.android.systemui".equals(lp.packageName)) return;
+        xlog("loaded v5");
+        ClassLoader cl = lp.classLoader;
+
+        try {
+            Class<?> c = XposedHelpers.findClass("com.android.systemui.statusbar.window.StatusBarWindowControllerImpl", cl);
+            XC_MethodHook grab = new XC_MethodHook() {
+                protected void afterHookedMethod(MethodHookParam p) {
+                    initCtrl(p.thisObject);
+                    apply("ctrl");
+                }
+            };
+            XposedBridge.hookAllMethods(c, "setForceStatusBarVisible", grab);
+            XposedBridge.hookAllMethods(c, "apply", grab);
+        } catch (Throwable t) { xlog("noCtrl " + t); }
+
+        try {
+            Class<?> view = XposedHelpers.findClass("android.view.View", cl);
+            XposedBridge.hookAllMethods(view, "onAttachedToWindow", new XC_MethodHook() {
+                protected void afterHookedMethod(MethodHookParam p) {
+                    String cn = p.thisObject.getClass().getName();
+                    if (cn.equals(BAR)) {
+                        grabBar((View) p.thisObject, "attached");
+                    } else if (cn.contains("Divider") || cn.contains("SplitLayout")) {
+                        xlog("divider+ " + cn);
+                        setSplit(true, "dividerOn");
+                    }
+                }
+            });
+            XposedBridge.hookAllMethods(view, "onDetachedFromWindow", new XC_MethodHook() {
+                protected void afterHookedMethod(MethodHookParam p) {
+                    String cn = p.thisObject.getClass().getName();
+                    if (cn.contains("Divider") || cn.contains("SplitLayout")) {
+                        xlog("divider- " + cn);
+                        setSplit(false, "dividerOff");
+                    }
+                }
+            });
+        } catch (Throwable t) { xlog("noView " + t); }
+
+        try {
+            Class<?> app = XposedHelpers.findClass("android.app.Application", cl);
+            XposedBridge.hookAllMethods(app, "attach", new XC_MethodHook() {
+                protected void afterHookedMethod(MethodHookParam p) {
+                    if (p.args != null && p.args.length > 0 && p.args[0] instanceof Context) {
+                        sCtx = (Context) p.args[0];
+                        xlog("gotCtx " + sCtx.getPackageName());
+                    }
+                }
+            });
+        } catch (Throwable t) { xlog("noApp " + t); }
+
+        final Runnable poll = new Runnable() {
+            public void run() {
+                try {
+                    ticks++;
+                    if (sCtx == null) {
+                        try {
+                            Object at = Class.forName("android.app.ActivityThread").getMethod("currentActivityThread").invoke(null);
+                            sCtx = (Context) at.getClass().getMethod("getSystemContext").invoke(at);
+                            xlog("ctxFromAT " + (sCtx != null));
+                        } catch (Throwable t) {
+                            if (ctxFail++ < 3) xlog("ctxFail " + t);
+                        }
+                    }
+                    if (sCtx != null) {
+                        int v = Settings.Global.getInt(sCtx.getContentResolver(), "sb_hide_status", 0);
+                        boolean man = v == 1;
+                        if (man != sManual) { sManual = man; xlog("MANUAL=" + man); apply("manual"); }
+                    }
+                    if (ticks % 30 == 0) xlog("tick " + ticks + " ctx=" + (sCtx != null) + " bar=" + (sBar != null) + " split=" + sSplit + " man=" + sManual + " orig=" + sOrigH);
+                } catch (Throwable t) { if (ticks < 5) xlog("pollErr " + t); }
+                h().postDelayed(this, 2000);
+            }
+        };
+        h().post(poll);
+    }
+
+    static void initCtrl(Object ctrl) {
+        try {
+            if (sCtrl == null) sCtrl = ctrl;
+            if (sCtx == null) {
+                Object c = XposedHelpers.getObjectField(ctrl, "mContext");
+                if (c instanceof Context) { sCtx = (Context) c; xlog("gotCtxCtrl"); }
+            }
+            View v = (View) XposedHelpers.getObjectField(ctrl, "mStatusBarWindowView");
+            if (v != null && sBar == null) grabBar(v, "ctrl");
+        } catch (Throwable t) { xlog("initCtrlErr " + t); }
+    }
+
+    static void grabBar(View v, String how) {
+        if (v == null) return;
+        sBar = v;
+        try {
+            WindowManager.LayoutParams lp = (WindowManager.LayoutParams) v.getLayoutParams();
+            if (sOrigH < 0 && lp != null && lp.height > 0) sOrigH = lp.height;
+            xlog("BAR " + how + " lp=" + (lp == null ? -1 : lp.height) + " orig=" + sOrigH + " parent=" + (v.getParent() != null));
+        } catch (Throwable t) { xlog("grabErr " + t); }
+        apply(how);
+    }
+
+    static void setSplit(boolean v, String why) {
+        if (v == sSplit) return;
+        sSplit = v;
+        xlog("SPLIT=" + v + " (" + why + ")");
+        apply(why);
+    }
+
+    static void apply(final String why) {
+        if (sBar == null || sOrigH < 0) return;
+        h().post(new Runnable() { public void run() { doApply(why, 0); } });
+    }
+
+    static void doApply(final String why, final int attempt) {
+        try {
+            View v = sBar;
+            if (v == null) return;
+            ViewParent vp = v.getParent();
+            if (vp == null) {
+                if (attempt < 10) h().postDelayed(new Runnable() { public void run() { doApply(why, attempt + 1); } }, 300);
+                else xlog("noParent " + why);
+                return;
+            }
+            boolean hide = sSplit || sManual;
+            WindowManager.LayoutParams cur = (WindowManager.LayoutParams) v.getLayoutParams();
+            int want = hide ? 0 : sOrigH;
+            if (cur != null && cur.height == want) return;
+            WindowManager.LayoutParams nlp = new WindowManager.LayoutParams();
+            nlp.copyFrom(cur);
+            nlp.height = want;
+            WindowManager wm = null;
+            try {
+                Object c = sCtrl;
+                if (c != null) wm = (WindowManager) XposedHelpers.getObjectField(c, "mWindowManager");
+            } catch (Throwable t) {}
+            if (wm == null && sCtx != null) {
+                wm = (WindowManager) sCtx.getSystemService(Context.WINDOW_SERVICE);
+            }
+            if (wm == null) { xlog("noWM " + why); return; }
+            wm.updateViewLayout(v, nlp);
+            xlog("APPLY(" + why + ") hide=" + hide + " h=" + want + " wm=" + wm.getClass().getSimpleName());
+        } catch (Throwable t) { xlog("applyFail " + why + " " + t); }
+    }
+
+    static void xlog(String s) { XposedBridge.log(T + s); }
+}

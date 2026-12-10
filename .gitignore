@@ -1,0 +1,15 @@
+# build outputs
+classes/
+dex/
+*.apk
+*.idsig
+*.dex
+build/
+
+# local toolchain deps (download separately, see README)
+api-82.jar
+android.jar
+
+# signing material
+*.keystore
+*.jks
