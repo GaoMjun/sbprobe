@@ -136,24 +136,34 @@ InsetsSource type=displayCutout  frame=[0,0][1080,120] visible=true    <-- 就�
 物理挖孔占 120px（与状态栏同高），应用读 `WindowInsets.safeDrawing` 时会为它留白。
 要真正让内容顶到屏幕边缘，必须把 cutout insets 归零，这属于 system_server（WMS）范围。
 
-尝试过但**在该 ROM 上不可行**的做法：
-- LSPosed 作用域加 `android`（system_server）：模块**没有**被注入
-  （`modules_config.db` 的 scope 里 `android` user 0 / -1 都加过，重启 zygote 后日志里仍然 0 条 `(android)[...]`，
-   说明这套 KernelSU + LSPosed 2.2.1 组合在当前 ColorOS 16 上不向 system_server 注入）
-- hook `StatusBarContentInsetsProviderImpl` / `getStatusBarHeight`：只影响 SystemUI 自己的布局，不影响应用收到的 insets
-- `wm` 没有 cutout 相关命令；`settings` 里也没有 cutout / hide 开关
-- 系统只有 cutout **模拟** overlay（corner/double/hole/tall/waterfall），没有 AOSP debug 版才带的 noCutout
+**关键突破：LSPosed 的作用域里，「系统框架」的包名是 `system`，不是 `android`。**
+- `android` = 「Android 系统」（普通 android 包）
+- `system` = 「系统框架」= system_server（WMS 所在进程）
 
-还在考虑的方向：
-1. 自建 noCutout RRO overlay 覆盖 `config_mainBuiltInDisplayCutout`（全局，挖孔区会被内容占用）
-2. 换一个能 hook system_server 的注入方式（不同 LSPosed 版本 / 官方管理器 UI 勾选「系统框架」）
-3. 退一步：只对常用分屏应用（如 Zafiro）在应用进程内去掉 statusBars/cutout insets
+之前往 db 里加 `android` 一直不生效，改成 `system` 后立刻看到：
+```
+SBPROBE sysserver loaded
+SBPROBE cutout hooked
+SBPROBE sysCtxAT true
+SBPROBE SS_HIDE=true
+```
+system_server 里用 `ActivityThread.currentActivityThread().getSystemContext()` 拿 Context（
+`SystemServer.createSystemContext` 里取 mSystemContext 的 hook 在本机没触发），
+再用 `Settings.Global` 轮询 `sb_hide_status`，配合 hook `android.view.DisplayCutout`
+的 `getSafeInsetTop/getInsets/...` 返回 0。
+
+其它试过但无效的做法：
+- hook `StatusBarContentInsetsProviderImpl` / `getStatusBarHeight`：只影响 SystemUI 自己，不影响应用收到的 insets
+- `wm` 没有 cutout 相关命令；`settings` 里没有 cutout / hide 开关
+- 系统只有 cutout **模拟** overlay（corner/double/hole/tall/waterfall），没有 AOSP debug 版才带的 noCutout
 
 ## 状态
 - [x] 状态栏窗口高度归零（`fillx0`）
 - [x] insets 归零 + 状态栏图标消失 + 应用内容上移
 - [x] 分屏判据确定（多个可见 standard task）
 - [x] 手动开关 / 守护脚本自动切换
+- [x] hook 到 system_server（作用域用 `system`）
+- [x] DisplayCutout insets 归零尝试（已注入，实测分屏 pane 已从屏幕顶端起算）
 - [ ] 把判定逻辑内联回模块（避免依赖 dumpsys 轮询）
 - [ ] 守护脚本持久化（KernelSU service.d）
 - [ ] 与 Shade 窗口（NotificationShade）顶部的视觉衔接

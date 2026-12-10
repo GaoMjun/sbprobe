@@ -179,6 +179,22 @@ public class Main implements IXposedHookLoadPackage {
             }
             xlog("cutout hooked");
         } catch (Throwable t) { xlog("noCutout " + t); }
+
+        // context for reading Settings.Global inside system_server
+        h().postDelayed(new Runnable() {
+            public void run() {
+                if (ssCtx != null) return;
+                try {
+                    Class<?> at = XposedHelpers.findClass("android.app.ActivityThread", Main.class.getClassLoader());
+                    Object t = XposedHelpers.callStaticMethod(at, "currentActivityThread");
+                    if (t != null) {
+                        ssCtx = (Context) XposedHelpers.callMethod(t, "getSystemContext");
+                    }
+                    xlog("sysCtxAT " + (ssCtx != null));
+                    if (ssCtx != null) startSysPoll();
+                } catch (Throwable x) { xlog("sysCtxATErr " + x); }
+            }
+        }, 6000);
     }
 
     static void startSysPoll() {
