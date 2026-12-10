@@ -32,7 +32,7 @@ public class Main implements IXposedHookLoadPackage {
     public void handleLoadPackage(LoadPackageParam lp) throws Throwable {
         if ("android".equals(lp.packageName)) { initSystemServer(lp.classLoader); return; }
         if (!"com.android.systemui".equals(lp.packageName)) return;
-        xlog("loaded v8");
+        xlog("loaded v11");
         ClassLoader cl = lp.classLoader;
 
         try {
@@ -143,6 +143,7 @@ public class Main implements IXposedHookLoadPackage {
     // ---------------- system_server side ----------------
     static volatile boolean ssHide;
     static volatile Context ssCtx;
+    static volatile int cutLog;
 
     static void initSystemServer(ClassLoader cl) {
         xlog("sysserver loaded");
@@ -179,6 +180,54 @@ public class Main implements IXposedHookLoadPackage {
             }
             xlog("cutout hooked");
         } catch (Throwable t) { xlog("noCutout " + t); }
+
+        // WMS layout: drop displayCutout so its insets stop reserving the punch hole area
+        try {
+            Class<?> dcls = XposedHelpers.findClass("com.android.server.wm.DisplayContent", cl);
+            XC_MethodHook lk = new XC_MethodHook() {
+                protected void beforeHookedMethod(MethodHookParam p) {
+                    if (!ssHide) return;
+                    try {
+                        Object info = XposedHelpers.getObjectField(p.thisObject, "mDisplayInfo");
+                        if (info != null) {
+                            Object cut = XposedHelpers.getObjectField(info, "displayCutout");
+                            if (cut != null) {
+                                XposedHelpers.setObjectField(info, "displayCutout", null);
+                                if (cutLog++ < 6) xlog("cutout cleared");
+                            }
+                        }
+                    } catch (Throwable t) {}
+                }
+            };
+            XposedBridge.hookAllMethods(dcls, "performLayout", lk);
+            XposedBridge.hookAllMethods(dcls, "applySurfaceChangesTransaction", lk);
+            xlog("displayContent hooked");
+        } catch (Throwable t) { xlog("noDisplayContent " + t); }
+
+        // final insets dispatch: strip the displayCutout source for every window
+        try {
+            Class<?> isc = XposedHelpers.findClass("com.android.server.wm.InsetsStateController", cl);
+            XposedBridge.hookAllMethods(isc, "getInsetsForDispatch", new XC_MethodHook() {
+                protected void afterHookedMethod(MethodHookParam p) {
+                    if (!ssHide) return;
+                    Object state = p.getResult();
+                    if (state == null) return;
+                    try {
+                        int cutType = (Integer) XposedHelpers.callStaticMethod(
+                                XposedHelpers.findClass("android.view.WindowInsets$Type", cl), "displayCutout");
+                        Object src = XposedHelpers.callMethod(state, "getSource", cutType);
+                        if (src != null) {
+                            XposedHelpers.callMethod(src, "setFrame", new android.graphics.Rect(0, 0, 0, 0));
+                            XposedHelpers.callMethod(src, "setVisible", false);
+                            if (cutLog++ < 4) xlog("cutout source stripped");
+                        }
+                    } catch (Throwable t) {
+                        if (cutLog++ < 4) xlog("stripErr " + t);
+                    }
+                }
+            });
+            xlog("insetsDispatch hooked");
+        } catch (Throwable t) { xlog("noInsetsStateController " + t); }
 
         // context for reading Settings.Global inside system_server
         h().postDelayed(new Runnable() {
