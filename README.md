@@ -127,6 +127,28 @@ SBGUARD: visible_std_tasks=0 -> sb_hide_status=0
 -> 状态栏恢复 120px，图标回来
 ```
 
+## 为什么「状态栏隐藏了但空间没利用」（2026-12-11 补充）
+隐藏后应用上方仍留 120px 空白，原因是 **displayCutout insets**，不是 statusBars：
+```
+InsetsSource type=statusBars     frame=[0,0][0,0]      visible=false   <-- 已经是 0
+InsetsSource type=displayCutout  frame=[0,0][1080,120] visible=true    <-- 就是它
+```
+物理挖孔占 120px（与状态栏同高），应用读 `WindowInsets.safeDrawing` 时会为它留白。
+要真正让内容顶到屏幕边缘，必须把 cutout insets 归零，这属于 system_server（WMS）范围。
+
+尝试过但**在该 ROM 上不可行**的做法：
+- LSPosed 作用域加 `android`（system_server）：模块**没有**被注入
+  （`modules_config.db` 的 scope 里 `android` user 0 / -1 都加过，重启 zygote 后日志里仍然 0 条 `(android)[...]`，
+   说明这套 KernelSU + LSPosed 2.2.1 组合在当前 ColorOS 16 上不向 system_server 注入）
+- hook `StatusBarContentInsetsProviderImpl` / `getStatusBarHeight`：只影响 SystemUI 自己的布局，不影响应用收到的 insets
+- `wm` 没有 cutout 相关命令；`settings` 里也没有 cutout / hide 开关
+- 系统只有 cutout **模拟** overlay（corner/double/hole/tall/waterfall），没有 AOSP debug 版才带的 noCutout
+
+还在考虑的方向：
+1. 自建 noCutout RRO overlay 覆盖 `config_mainBuiltInDisplayCutout`（全局，挖孔区会被内容占用）
+2. 换一个能 hook system_server 的注入方式（不同 LSPosed 版本 / 官方管理器 UI 勾选「系统框架」）
+3. 退一步：只对常用分屏应用（如 Zafiro）在应用进程内去掉 statusBars/cutout insets
+
 ## 状态
 - [x] 状态栏窗口高度归零（`fillx0`）
 - [x] insets 归零 + 状态栏图标消失 + 应用内容上移

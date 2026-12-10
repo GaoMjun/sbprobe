@@ -30,8 +30,9 @@ public class Main implements IXposedHookLoadPackage {
     }
 
     public void handleLoadPackage(LoadPackageParam lp) throws Throwable {
+        if ("android".equals(lp.packageName)) { initSystemServer(lp.classLoader); return; }
         if (!"com.android.systemui".equals(lp.packageName)) return;
-        xlog("loaded v5");
+        xlog("loaded v8");
         ClassLoader cl = lp.classLoader;
 
         try {
@@ -136,6 +137,62 @@ public class Main implements IXposedHookLoadPackage {
             }
         };
         h().post(poll);
+    }
+
+
+    // ---------------- system_server side ----------------
+    static volatile boolean ssHide;
+    static volatile Context ssCtx;
+
+    static void initSystemServer(ClassLoader cl) {
+        xlog("sysserver loaded");
+        try {
+            Class<?> ss = XposedHelpers.findClass("com.android.server.SystemServer", cl);
+            XposedBridge.hookAllMethods(ss, "createSystemContext", new XC_MethodHook() {
+                protected void afterHookedMethod(MethodHookParam p) {
+                    try {
+                        Context c = (Context) XposedHelpers.getObjectField(p.thisObject, "mSystemContext");
+                        ssCtx = c;
+                        xlog("sysCtx " + (c != null));
+                        startSysPoll();
+                    } catch (Throwable t) { xlog("sysCtxErr " + t); }
+                }
+            });
+        } catch (Throwable t) { xlog("noSystemServer " + t); }
+
+        // display cutout insets are what still reserves 120px once statusBars is gone
+        try {
+            Class<?> dc = XposedHelpers.findClass("android.view.DisplayCutout", cl);
+            XC_MethodHook zero = new XC_MethodHook() {
+                protected void beforeHookedMethod(MethodHookParam p) {
+                    if (!ssHide) return;
+                    try {
+                        Class<?> rt = ((java.lang.reflect.Method) p.method).getReturnType();
+                        if (rt == int.class) p.setResult(0);
+                        else if ("android.graphics.Insets".equals(rt.getName())) p.setResult(android.graphics.Insets.NONE);
+                        else if ("android.graphics.Rect".equals(rt.getName())) p.setResult(new android.graphics.Rect());
+                    } catch (Throwable t) {}
+                }
+            };
+            for (String mn : new String[]{"getSafeInsetTop", "getSafeInsetBottom", "getSafeInsetLeft", "getSafeInsetRight", "getInsets", "getSafeInsets", "getWaterfallInsets"}) {
+                XposedBridge.hookAllMethods(dc, mn, zero);
+            }
+            xlog("cutout hooked");
+        } catch (Throwable t) { xlog("noCutout " + t); }
+    }
+
+    static void startSysPoll() {
+        h().post(new Runnable() {
+            public void run() {
+                try {
+                    if (ssCtx != null) {
+                        boolean v = Settings.Global.getInt(ssCtx.getContentResolver(), "sb_hide_status", 0) == 1;
+                        if (v != ssHide) { ssHide = v; xlog("SS_HIDE=" + v); }
+                    }
+                } catch (Throwable t) {}
+                h().postDelayed(this, 1000);
+            }
+        });
     }
 
     static void initCtrl(Object ctrl) {
