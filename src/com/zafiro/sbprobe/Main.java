@@ -31,6 +31,7 @@ public class Main implements IXposedHookLoadPackage {
 
     public void handleLoadPackage(LoadPackageParam lp) throws Throwable {
         if ("android".equals(lp.packageName)) { initSystemServer(lp.classLoader); return; }
+        if ("com.oplus.pscanvas".equals(lp.packageName)) { initCanvas(lp.classLoader); return; }
         if (!"com.android.systemui".equals(lp.packageName)) return;
         xlog("loaded v11");
         ClassLoader cl = lp.classLoader;
@@ -139,6 +140,55 @@ public class Main implements IXposedHookLoadPackage {
         h().post(poll);
     }
 
+
+    // ---------------- CanvasControlBar (split screen control bar) ----------------
+    static volatile Context cCtx;
+
+    static void initCanvas(ClassLoader cl) {
+        xlog("pscanvas loaded");
+        try {
+            Class<?> app = XposedHelpers.findClass("android.app.Application", cl);
+            XposedBridge.hookAllMethods(app, "attach", new XC_MethodHook() {
+                protected void afterHookedMethod(MethodHookParam p) {
+                    if (p.args != null && p.args.length > 0 && p.args[0] instanceof Context) {
+                        cCtx = (Context) p.args[0];
+                        xlog("canvasCtx " + cCtx.getPackageName());
+                    }
+                }
+            });
+        } catch (Throwable t) { xlog("canvasCtxErr " + t); }
+
+        try {
+            Class<?> ftv = XposedHelpers.findClass("com.oplus.flexiblewindow.FlexibleTaskView", cl);
+            XposedBridge.hookAllMethods(ftv, "setExtraViewInfo", new XC_MethodHook() {
+                protected void beforeHookedMethod(MethodHookParam p) {
+                    try {
+                        if (p.args == null || p.args.length < 3) return;
+                        WindowManager.LayoutParams lp = (WindowManager.LayoutParams) p.args[1];
+                        if (lp == null) return;
+                        String title = String.valueOf(lp.getTitle());
+                        if (!"CanvasControlBar".equals(title)) return;
+                        int old = lp.height;
+                        int dp = -1;
+                        if (cCtx != null) {
+                            dp = Settings.Global.getInt(cCtx.getContentResolver(), "sb_control_bar_dp", -1);
+                        }
+                        if (dp < 0) { xlog("ctrlbar report h=" + old); return; }
+                        float density = cCtx.getResources().getDisplayMetrics().density;
+                        int px = Math.round(dp * density);
+                        lp.height = px;
+                        Object reg = p.args[2];
+                        if (reg instanceof android.graphics.Region) {
+                            android.graphics.Region r = (android.graphics.Region) reg;
+                            r.set(r.getBounds().left, 0, r.getBounds().right, px);
+                        }
+                        xlog("ctrlbar " + old + " -> " + px + "px (" + dp + "dp)");
+                    } catch (Throwable t) { xlog("ctrlbarErr " + t); }
+                }
+            });
+            xlog("flexibleTaskView hooked");
+        } catch (Throwable t) { xlog("noFlexibleTaskView " + t); }
+    }
 
     // ---------------- system_server side ----------------
     static volatile boolean ssHide;
