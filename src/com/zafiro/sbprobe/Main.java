@@ -194,6 +194,9 @@ public class Main implements IXposedHookLoadPackage {
     static volatile boolean ssHide;
     static volatile Context ssCtx;
     static volatile int cutLog;
+    static volatile boolean ssEdge;
+    static volatile int edgeLog;
+    static volatile Class<?> cInsetState, cInsetSource, cWmType;
 
     static void initSystemServer(ClassLoader cl) {
         xlog("sysserver loaded");
@@ -294,6 +297,64 @@ public class Main implements IXposedHookLoadPackage {
                 } catch (Throwable x) { xlog("sysCtxATErr " + x); }
             }
         }, 6000);
+
+        // ---- split-screen: force edge-to-edge (zero statusBars insets for pane windows) ----
+        // Android 16: InsetsStateController.getInsetsForDispatch is gone; the per-window
+        // entry point is WindowState.getInsetsState(boolean).
+        try {
+            final Class<?> wsCls = XposedHelpers.findClass("com.android.server.wm.WindowState", cl);
+            cInsetState = XposedHelpers.findClass("android.view.InsetsState", cl);
+            cInsetSource = XposedHelpers.findClass("android.view.InsetsSource", cl);
+            cWmType = XposedHelpers.findClass("android.view.WindowInsets$Type", cl);
+            XposedBridge.hookAllMethods(wsCls, "getInsetsState", new XC_MethodHook() {
+                protected void afterHookedMethod(MethodHookParam p) {
+                    if (!ssEdge) return;
+                    if (p.args == null || p.args.length != 1) return;   // only the (boolean) variant
+                    Object res = p.getResult();
+                    if (res == null) return;
+                    try {
+                        Object ws = p.thisObject;
+                        if (!isSplitAppWindow(ws)) return;
+                        int type = (Integer) XposedHelpers.callStaticMethod(cWmType, "statusBars");
+                        Object copy = XposedHelpers.newInstance(cInsetState, res, true);
+                        int n = (int) XposedHelpers.callMethod(copy, "sourceSize");
+                        boolean hit = false;
+                        for (int i = 0; i < n; i++) {
+                            Object src = XposedHelpers.callMethod(copy, "sourceAt", i);
+                            if ((int) (Integer) XposedHelpers.callMethod(src, "getType") != type) continue;
+                            XposedHelpers.callMethod(src, "setFrame", new android.graphics.Rect(0, 0, 0, 0));
+                            XposedHelpers.callMethod(src, "setVisible", false);
+                            hit = true;
+                        }
+                        if (hit) {
+                            p.setResult(copy);
+                            if (edgeLog < 15) { edgeLog++; xlog("EDGE " + ws); }
+                        }
+                    } catch (Throwable t) {
+                        if (edgeLog < 8) { edgeLog++; xlog("edgeErr " + t); }
+                    }
+                }
+            });
+            xlog("edge hooked(WindowState.getInsetsState)");
+        } catch (Throwable t) { xlog("noEdgeHook " + t); }
+    }
+
+    static boolean isSplitAppWindow(Object ws) {
+        try {
+            Object attrs = XposedHelpers.getObjectField(ws, "mAttrs");
+            if (attrs == null) return false;
+            int ty = XposedHelpers.getIntField(attrs, "type");
+            if (ty < 1 || ty > 99) return false;                    // application windows only
+            Object dc = XposedHelpers.callMethod(ws, "getDisplayContent");
+            if (dc == null) return false;
+            Object di = XposedHelpers.callMethod(dc, "getDisplayInfo");
+            if (di == null) return false;
+            int dw = XposedHelpers.getIntField(di, "logicalWidth");
+            int dh = XposedHelpers.getIntField(di, "logicalHeight");
+            android.graphics.Rect wb = (android.graphics.Rect) XposedHelpers.callMethod(ws, "getFrame");
+            if (wb == null || dw <= 0 || dh <= 0) return false;
+            return wb.width() == dw && wb.height() > dh * 0.2f && wb.height() < dh * 0.9f;
+        } catch (Throwable t) { return false; }
     }
 
     static void startSysPoll() {
@@ -303,6 +364,8 @@ public class Main implements IXposedHookLoadPackage {
                     if (ssCtx != null) {
                         boolean v = Settings.Global.getInt(ssCtx.getContentResolver(), "sb_hide_status", 0) == 1;
                         if (v != ssHide) { ssHide = v; xlog("SS_HIDE=" + v); }
+                        boolean e = Settings.Global.getInt(ssCtx.getContentResolver(), "sb_force_edge_to_edge", 0) == 1;
+                        if (e != ssEdge) { ssEdge = e; edgeLog = 0; xlog("SS_EDGE=" + e); }
                     }
                 } catch (Throwable t) {}
                 h().postDelayed(this, 1000);
