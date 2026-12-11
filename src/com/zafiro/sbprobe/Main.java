@@ -200,6 +200,7 @@ public class Main implements IXposedHookLoadPackage {
 
     static void initSystemServer(ClassLoader cl) {
         xlog("sysserver loaded");
+        bypassHiddenApi();
         try {
             Class<?> ss = XposedHelpers.findClass("com.android.server.SystemServer", cl);
             XposedBridge.hookAllMethods(ss, "createSystemContext", new XC_MethodHook() {
@@ -339,21 +340,44 @@ public class Main implements IXposedHookLoadPackage {
         } catch (Throwable t) { xlog("noEdgeHook " + t); }
     }
 
+    // Hidden-API exemptions: methods like WindowContainer#getSurfaceControl are
+    // non-SDK and the reflection from a module class loader gets NO such method.
+    static void bypassHiddenApi() {
+        try {
+            Class<?> vm = Class.forName("dalvik.system.VMRuntime");
+            Object rt = vm.getDeclaredMethod("getRuntime").invoke(null);
+            vm.getDeclaredMethod("setHiddenApiExemptions", String[].class)
+              .invoke(rt, (Object) new String[]{"L"});
+            xlog("hiddenApiExemptions set");
+        } catch (Throwable t) { xlog("hiddenApiErr " + t); }
+    }
+
     static boolean isSplitAppWindow(Object ws) {
         try {
             Object attrs = XposedHelpers.getObjectField(ws, "mAttrs");
             if (attrs == null) return false;
             int ty = XposedHelpers.getIntField(attrs, "type");
             if (ty < 1 || ty > 99) return false;                    // application windows only
-            Object dc = XposedHelpers.callMethod(ws, "getDisplayContent");
-            if (dc == null) return false;
-            Object di = XposedHelpers.callMethod(dc, "getDisplayInfo");
-            if (di == null) return false;
-            int dw = XposedHelpers.getIntField(di, "logicalWidth");
-            int dh = XposedHelpers.getIntField(di, "logicalHeight");
-            android.graphics.Rect wb = (android.graphics.Rect) XposedHelpers.callMethod(ws, "getFrame");
-            if (wb == null || dw <= 0 || dh <= 0) return false;
-            return wb.width() == dw && wb.height() > dh * 0.2f && wb.height() < dh * 0.9f;
+
+            // WindowState#getFrame is declared on WindowState itself -> not restricted.
+            Object f = XposedHelpers.callMethod(ws, "getFrame");
+            if (!(f instanceof android.graphics.Rect)) return false;
+            android.graphics.Rect wb = (android.graphics.Rect) f;
+
+            android.util.DisplayMetrics dm = android.content.res.Resources.getSystem().getDisplayMetrics();
+            int dw = dm.widthPixels, dh = dm.heightPixels;
+            if (dw <= 0 || dh <= 0) return false;
+
+            // split panes always live inside the display; ColorOS floating windows use
+            // full-size bounds that overflow the display and are scaled down for display.
+            if (wb.left < 0 || wb.top < 0 || wb.right > dw || wb.bottom > dh) return false;
+
+            boolean hit = wb.width() == dw && wb.height() > dh * 0.2f && wb.height() < dh * 0.9f;
+            if (edgeLog < 25) {
+                edgeLog++;
+                xlog("chk frame=" + wb + " disp=" + dw + "x" + dh + " hit=" + hit);
+            }
+            return hit;
         } catch (Throwable t) { return false; }
     }
 
